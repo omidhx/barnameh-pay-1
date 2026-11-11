@@ -1,0 +1,100 @@
+# barnameh-pay CI — TODO.md phase 2 gate:
+# lint + typecheck + unit + integration (REAL PostgreSQL) + schema drift-check.
+# Merge only with green CI (root AGENTS.md).
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-typecheck-unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx prisma generate
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run test
+
+  integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: barnameh_pay_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d barnameh_pay_test"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/barnameh_pay_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx prisma generate
+      # Versioned forward-only migrations against real PostgreSQL (tests/AGENTS.md)
+      - run: npx prisma migrate deploy
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/barnameh_pay_test
+      # The Next.js server must be up — integration tests exercise the HTTP endpoints.
+      # Isolated port + TEST_BASE_URL; DATABASE_URL points the app at the test database.
+      - name: Start Next.js dev server
+        run: |
+          DATABASE_URL=$TEST_DATABASE_URL npx next dev -p 3100 &
+          for i in $(seq 1 30); do
+            curl -sf http://127.0.0.1:3100/api/health >/dev/null && break
+            sleep 2
+          done
+        env:
+          TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/barnameh_pay_test
+      - run: npm run test:integration
+        env:
+          TEST_BASE_URL: http://127.0.0.1:3100
+          TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/barnameh_pay_test
+
+  drift-check:
+    # schema.prisma must match applied migrations — CI fails on drift (prisma/AGENTS.md)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: barnameh_pay_drift
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/barnameh_pay_drift
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx prisma migrate deploy
+      - run: npm run drift:check

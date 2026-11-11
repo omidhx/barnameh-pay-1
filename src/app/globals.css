@@ -1,0 +1,11 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: Vazirmatn, "Vazirmatn FD", ui-sans-serif, system-ui, sans-serif;
+}
+
+/* RTL-first baseline (ui-ux-rtl-guidelines): logical properties everywhere,
+   Vazirmatn font, Persian digits rendered by the browser locale settings of content. */
+body {
+  font-feature-settings: "ss01";
+}

@@ -1,0 +1,184 @@
+// barnameh-pay — foundational schema (Phase 2: panel auth, orgs, audit).
+// Remaining tables (waybills, payments, imports, …) ship with their feature phases,
+// each via a versioned forward-only migration — prisma/AGENTS.md.
+// Physical constraints Prisma cannot express (partial indexes, CHECKs, triggers,
+// generated columns) live in the matching raw SQL migration files.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum OrgStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+enum UserRole {
+  OWNER
+  MANAGER
+  SUPERVISOR
+  OPERATOR
+  TECH_ADMIN
+}
+
+enum UserStatus {
+  ACTIVE
+  DISABLED
+}
+
+enum Permission {
+  VERIFY_PAYMENT
+  ISSUE_RELEASE
+  CHANGE_PAYOUT_ACCOUNT
+  EDIT_AMOUNT_AFTER_LINK
+  CORRECT_AMOUNT_AFTER_PAYMENT
+  RECORD_REFUND
+  APPROVE_REFUND
+  REPLACE_PDF
+  CHANGE_DRIVER_MOBILE
+  CANCEL_WAYBILL
+  EXPORT_FINANCIAL
+  MANAGE_USERS
+  DELEGATE_REVIEW
+  MANAGE_PAYMENT_GATEWAYS
+  MANAGE_BANK_CARDS
+}
+
+enum ActorType {
+  USER
+  DRIVER
+  SYSTEM
+}
+
+enum RetentionPolicy {
+  KEEP_1Y
+  KEEP_10Y
+  KEEP_CUSTOM
+  KEEP_FOREVER
+}
+
+enum SmsProvider {
+  FARAZ
+  MELIPAYAMAK
+}
+
+model organizations {
+  id         Int       @id @default(autoincrement())
+  name       String
+  slug       String    @unique
+  nationalId String?   @map("national_id")
+  phone      String?
+  address    String?
+  status     OrgStatus @default(ACTIVE)
+  createdAt  DateTime  @default(now()) @map("created_at")
+  updatedAt  DateTime  @default(now()) @updatedAt @map("updated_at")
+
+  users users[]
+
+  @@map("organizations")
+}
+
+model organization_settings {
+  id                 Int             @id @default(autoincrement())
+  organizationId     Int             @unique @map("organization_id")
+  roundingUnit       BigInt          @default(50000) @map("rounding_unit")
+  surchargeEnabled   Boolean         @default(false) @map("surcharge_enabled")
+  surchargeAmount    BigInt          @default(700000) @map("surcharge_amount")
+  retentionPolicy    RetentionPolicy @default(KEEP_10Y) @map("retention_policy")
+  retentionMonths    Int?            @map("retention_months")
+  smsPrimaryProvider SmsProvider     @default(FARAZ) @map("sms_primary_provider")
+  smsFailoverEnabled Boolean         @default(true) @map("sms_failover_enabled")
+  updatedBy          Int?            @map("updated_by")
+  updatedAt          DateTime        @default(now()) @updatedAt @map("updated_at")
+
+  @@map("organization_settings")
+}
+
+model users {
+  id                  Int        @id @default(autoincrement())
+  organizationId      Int        @map("organization_id")
+  fullName            String     @map("full_name")
+  mobile              String
+  email               String?
+  passwordHash        String     @map("password_hash")
+  role                UserRole
+  status              UserStatus @default(ACTIVE)
+  lastLoginAt         DateTime?  @map("last_login_at")
+  failedLoginAttempts Int        @default(0) @map("failed_login_attempts")
+  lockedUntil         DateTime?  @map("locked_until")
+  createdAt           DateTime   @default(now()) @map("created_at")
+  updatedAt           DateTime   @default(now()) @updatedAt @map("updated_at")
+
+  organization organizations @relation(fields: [organizationId], references: [id])
+  sessions     user_sessions[]
+  permissions  user_permissions[]
+
+  @@unique([organizationId, mobile])
+  @@index([mobile])
+  @@map("users")
+}
+
+model user_permissions {
+  id        Int        @id @default(autoincrement())
+  userId    Int        @map("user_id")
+  permission Permission
+  grantedBy Int        @map("granted_by")
+  grantedAt DateTime   @default(now()) @map("granted_at")
+
+  user users @relation(fields: [userId], references: [id])
+
+  @@unique([userId, permission])
+  @@map("user_permissions")
+}
+
+// Panel sessions — DB-backed per master spec 10.5 (immediate revocation,
+// 30 min inactivity + 12 h absolute). Token is stored HMAC-hashed, never raw.
+model user_sessions {
+  id                Int       @id @default(autoincrement())
+  userId            Int       @map("user_id")
+  tokenHash         String    @unique @map("token_hash")
+  ipAddress         String?   @map("ip_address")
+  userAgent         String?   @map("user_agent")
+  createdAt         DateTime  @default(now()) @map("created_at")
+  lastSeenAt        DateTime  @default(now()) @map("last_seen_at")
+  idleExpiresAt     DateTime  @map("idle_expires_at")
+  absoluteExpiresAt DateTime  @map("absolute_expires_at")
+  revokedAt         DateTime? @map("revoked_at")
+
+  user users @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+  @@index([absoluteExpiresAt])
+  @@map("user_sessions")
+}
+
+// Append-only audit chain (row_hash/prev_hash per organization).
+// UPDATE/DELETE are rejected by trigger `audit_logs_append_only` in migration 0001.
+model audit_logs {
+  id             BigInt    @id @default(autoincrement())
+  organizationId Int?      @map("organization_id")
+  actorType      ActorType @map("actor_type")
+  actorId        Int?      @map("actor_id")
+  action         String
+  entityType     String    @map("entity_type")
+  entityId       String?   @map("entity_id")
+  beforeJson     Json?     @map("before_json")
+  afterJson      Json?     @map("after_json")
+  metadataJson   Json?     @map("metadata_json")
+  correlationId  String?   @map("correlation_id")
+  prevHash       String?   @map("prev_hash")
+  rowHash        String    @map("row_hash")
+  ipAddress      String?   @map("ip_address")
+  userAgent      String?   @map("user_agent")
+  createdAt      DateTime  @default(now()) @map("created_at")
+
+  @@index([organizationId, entityType, entityId])
+  @@index([organizationId, id])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
